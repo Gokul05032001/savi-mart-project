@@ -126,12 +126,18 @@ export interface Area {
   updated_at: string
 }
 
+export type AreaSuitability = 'HIGH' | 'MEDIUM' | 'LOW'
+
 export interface AreaHotspot {
   id: number
   name: string
   location: { type: 'Point'; coordinates: [number, number] }
+  geometry?: GeoJsonGeometry | null
+  score?: number | null
+  suitability?: AreaSuitability
   reason: string
   supporting_data: Record<string, unknown>
+  /** 1 = HIGH (green), 2 = MEDIUM (orange), 3 = LOW (red) */
   priority: number
 }
 

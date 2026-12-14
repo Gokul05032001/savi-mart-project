@@ -48,13 +48,34 @@ const POLL_TIMEOUT_MS = 5 * 60 * 1000
 /** Backend sends [lon, lat]; Leaflet wants [lat, lon]. */
 const toLatLng = (c: [number, number]): LatLngTuple => [c[1], c[0]]
 
-const hotspotIcon = (n: number) =>
-  L.divIcon({
+const SUITABILITY_STYLE: Record<string, { fill: string; stroke: string; label: string }> = {
+  HIGH: { fill: '#22c55e', stroke: '#15803d', label: 'High · 80–100' },
+  MEDIUM: { fill: '#f97316', stroke: '#c2410c', label: 'Medium · 50–79' },
+  LOW: { fill: '#ef4444', stroke: '#b91c1c', label: 'Low · below 50' },
+}
+
+function hotspotSuitability(h: AreaHotspot): 'HIGH' | 'MEDIUM' | 'LOW' {
+  if (h.suitability === 'HIGH' || h.suitability === 'MEDIUM' || h.suitability === 'LOW') return h.suitability
+  if (h.score != null) {
+    if (h.score >= 80) return 'HIGH'
+    if (h.score >= 50) return 'MEDIUM'
+    return 'LOW'
+  }
+  if (h.priority === 1) return 'HIGH'
+  if (h.priority === 2) return 'MEDIUM'
+  return 'LOW'
+}
+
+const sectionIcon = (label: string, suitability: 'HIGH' | 'MEDIUM' | 'LOW') => {
+  const colors = SUITABILITY_STYLE[suitability]
+  const short = label.replace(/^Area\s+/i, '')
+  return L.divIcon({
     className: '',
-    html: `<div style="width:30px;height:30px;border-radius:9999px;background:${BRAND_YELLOW};border:3px solid ${BRAND_PURPLE};color:${BRAND_PURPLE};font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(58,21,72,.45)">${n}</div>`,
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
+    html: `<div style="min-width:34px;height:28px;padding:0 6px;border-radius:8px;background:${colors.fill};border:2px solid ${colors.stroke};color:#fff;font-weight:800;font-size:11px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.35);white-space:nowrap">${short}</div>`,
+    iconSize: [34, 28],
+    iconAnchor: [17, 14],
   })
+}
 
 const storeIcon = L.divIcon({
   className: '',
@@ -76,9 +97,9 @@ function boundsOf(geometry: GeoJsonGeometry) {
 
 function scoreTone(score: number | null | undefined) {
   if (score == null) return { text: 'text-slate-500', bar: 'bg-slate-300', label: 'n/a' }
-  if (score >= 70) return { text: 'text-emerald-600', bar: 'bg-emerald-500', label: 'Strong' }
-  if (score >= 50) return { text: 'text-amber-600', bar: 'bg-amber-500', label: 'Moderate' }
-  return { text: 'text-rose-600', bar: 'bg-rose-500', label: 'Weak' }
+  if (score >= 80) return { text: 'text-emerald-600', bar: 'bg-emerald-500', label: 'High (80–100)' }
+  if (score >= 50) return { text: 'text-amber-600', bar: 'bg-amber-500', label: 'Medium (50–79)' }
+  return { text: 'text-rose-600', bar: 'bg-rose-500', label: 'Low (below 50)' }
 }
 
 async function fetchAllStores(): Promise<SavomartStore[]> {
@@ -377,12 +398,27 @@ export default function AreaIntelligence() {
 
   const canRun = !!selected && !!savedArea && !busy
   const hotspots = useMemo(
-    () => [...(analysis?.hotspots ?? [])].sort((a, b) => a.priority - b.priority),
+    () =>
+      [...(analysis?.hotspots ?? [])].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { numeric: true }),
+      ),
     [analysis],
   )
   const nearbyStores = analysis?.data?.stores_nearby ?? []
 
-  const focusHotspot = (h: AreaHotspot) => moveTo({ center: toLatLng(h.location.coordinates), zoom: 17 })
+  const focusHotspot = (h: AreaHotspot) => {
+    if (h.geometry) {
+      const b = boundsOf(h.geometry)
+      moveTo({
+        bounds: [
+          [b.getSouth(), b.getWest()],
+          [b.getNorth(), b.getEast()],
+        ],
+      })
+      return
+    }
+    moveTo({ center: toLatLng(h.location.coordinates), zoom: 16 })
+  }
 
   // Geometry to draw: saved area (authoritative) > raw search result.
   const drawGeometry: GeoJsonGeometry | null = savedArea?.boundary?.geometry ?? selected?.boundary ?? null
@@ -417,7 +453,8 @@ export default function AreaIntelligence() {
                     weight: 3,
                     dashArray: isApproximate ? '8 6' : undefined,
                     fillColor: BRAND_YELLOW,
-                    fillOpacity: 0.22,
+                    // Keep outline; hide yellow fill once suitability sections are on the map
+                    fillOpacity: hotspots.length > 0 ? 0 : 0.22,
                   }}
                 />
               )}
@@ -459,17 +496,54 @@ export default function AreaIntelligence() {
                   </Marker>
                 ))}
 
-              {hotspots.map((h, i) => (
-                <Marker key={`hotspot-${h.id}`} position={toLatLng(h.location.coordinates)} icon={hotspotIcon(i + 1)} zIndexOffset={1000}>
-                  <Popup>
-                    <strong>{h.name}</strong>
-                    <br />
-                    Priority {h.priority}
-                    <br />
-                    {h.reason}
-                  </Popup>
-                </Marker>
-              ))}
+              {hotspots.map((h) => {
+                const suit = hotspotSuitability(h)
+                const colors = SUITABILITY_STYLE[suit]
+                return (
+                  <GeoJSON
+                    key={`section-poly-${h.id}`}
+                    data={
+                      (h.geometry ?? {
+                        type: 'Point',
+                        coordinates: h.location.coordinates,
+                      }) as unknown as GeoJsonObject
+                    }
+                    style={
+                      h.geometry
+                        ? {
+                            color: colors.stroke,
+                            weight: 2,
+                            fillColor: colors.fill,
+                            fillOpacity: 0.45,
+                          }
+                        : { opacity: 0, fillOpacity: 0 }
+                    }
+                    eventHandlers={{ click: () => focusHotspot(h) }}
+                  />
+                )
+              })}
+              {hotspots.map((h) => {
+                const suit = hotspotSuitability(h)
+                const colors = SUITABILITY_STYLE[suit]
+                return (
+                  <Marker
+                    key={`section-pin-${h.id}`}
+                    position={toLatLng(h.location.coordinates)}
+                    icon={sectionIcon(h.name, suit)}
+                    zIndexOffset={1000}
+                    eventHandlers={{ click: () => focusHotspot(h) }}
+                  >
+                    <Popup>
+                      <strong>{h.name}</strong>
+                      <br />
+                      {colors.label}
+                      {h.score != null ? ` · score ${Math.round(h.score)}` : ''}
+                      <br />
+                      {h.reason}
+                    </Popup>
+                  </Marker>
+                )
+              })}
             </ChennaiMap>
 
             {/* Map legend / layer toggle */}
@@ -487,15 +561,19 @@ export default function AreaIntelligence() {
                 <span className="inline-block h-3 w-5 rounded-sm border-2 border-brand" style={{ background: 'rgba(255,242,0,.35)' }} />
                 Area boundary
               </div>
-              <div className="flex items-center gap-2 text-slate-600">
-                <span
-                  className="inline-flex h-4 w-4 items-center justify-center rounded-full border-2 text-[9px] font-bold"
-                  style={{ borderColor: BRAND_PURPLE, background: BRAND_YELLOW, color: BRAND_PURPLE }}
-                >
-                  1
-                </span>
-                Scouting hotspot
-              </div>
+              <p className="font-semibold text-slate-700">Suitability</p>
+              {(['HIGH', 'MEDIUM', 'LOW'] as const).map((key) => (
+                <div key={key} className="flex items-center gap-2 text-slate-600">
+                  <span
+                    className="inline-block h-3 w-5 rounded-sm border"
+                    style={{
+                      background: SUITABILITY_STYLE[key].fill,
+                      borderColor: SUITABILITY_STYLE[key].stroke,
+                    }}
+                  />
+                  {SUITABILITY_STYLE[key].label}
+                </div>
+              ))}
               {storesError && <p className="max-w-[180px] text-rose-600">{storesError}</p>}
             </div>
           </div>
@@ -711,7 +789,7 @@ export default function AreaIntelligence() {
             <EmptyState
               icon={BarChart3}
               title="No analysis yet"
-              description="Select an area, save it and run the analysis to see scores, strengths, risks and scouting hotspots here."
+              description="Select an area, save it and run the analysis to see scores, suitability-coloured sections and assignment options here."
             />
           )
         )}
@@ -723,7 +801,13 @@ export default function AreaIntelligence() {
           areaId={analysis.area.id}
           areaName={analysis.area.name}
           analysisId={analysis.id}
-          hotspots={hotspots.map((h) => ({ id: h.id, name: h.name, priority: h.priority }))}
+          hotspots={hotspots.map((h) => ({
+            id: h.id,
+            name: h.name,
+            priority: h.priority,
+            suitability: hotspotSuitability(h),
+            score: h.score,
+          }))}
           defaultHotspotId={assignHotspotId}
         />
       )}
@@ -756,7 +840,7 @@ function AnalysisReport({
             <StatusBadge status={analysis.status} />
             {analysis.status === 'COMPLETED' && (
               <Button size="sm" onClick={() => onAssign()}>
-                <ClipboardPlus className="h-3.5 w-3.5" /> Assign scouting
+                <ClipboardPlus className="h-3.5 w-3.5" /> Assign areas
               </Button>
             )}
           </div>
@@ -815,45 +899,64 @@ function AnalysisReport({
 
         {(analysis.ai_explanation || analysis.explanation) && (
           <div className="rounded-lg bg-slate-50 p-4 text-sm text-slate-700">
-            <p className="mb-1 font-semibold text-slate-900">{analysis.ai_explanation ? 'AI explanation' : 'How this score was calculated'}</p>
+            <p className="mb-1 font-semibold text-slate-900">
+              {analysis.ai_explanation ? 'Area briefing' : 'How this score was calculated'}
+            </p>
             <p className="whitespace-pre-line">{analysis.ai_explanation || analysis.explanation}</p>
-            {analysis.ai_explanation && analysis.explanation && (
-              <p className="mt-2 text-xs text-slate-500">{analysis.explanation}</p>
-            )}
           </div>
         )}
 
         <div className="grid gap-6 lg:grid-cols-2">
           <div>
             <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Target className="h-4 w-4 text-brand" aria-hidden /> Scouting hotspots (also on the map)
+              <Target className="h-4 w-4 text-brand" aria-hidden /> Suitability sections (full map)
             </h4>
             {hotspots.length === 0 ? (
-              <p className="text-sm text-slate-500">No hotspots were generated.</p>
+              <p className="text-sm text-slate-500">No sections were generated.</p>
             ) : (
               <ol className="space-y-2">
-                {hotspots.map((h, i) => (
-                  <li key={h.id} className="flex items-stretch gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onFocusHotspot(h)}
-                      className="flex min-w-0 flex-1 items-start gap-3 rounded-lg border border-slate-200 p-3 text-left transition hover:border-brand-300 hover:bg-brand-50/60"
-                    >
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-brand bg-accent text-xs font-extrabold text-brand">
-                        {i + 1}
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block text-sm font-semibold text-slate-900">{h.name}</span>
-                        <span className="block text-xs text-slate-500">{h.reason}</span>
-                      </span>
-                    </button>
-                    {analysis.status === 'COMPLETED' && (
-                      <Button size="icon" variant="secondary" className="h-auto w-10" aria-label={`Assign scouting for ${h.name}`} title="Assign scouting for this hotspot" onClick={() => onAssign(h.id)}>
-                        <ClipboardPlus className="h-4 w-4" />
-                      </Button>
-                    )}
-                  </li>
-                ))}
+                {hotspots.map((h) => {
+                  const suit = hotspotSuitability(h)
+                  const colors = SUITABILITY_STYLE[suit]
+                  return (
+                    <li key={h.id} className="flex items-stretch gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onFocusHotspot(h)}
+                        className="flex min-w-0 flex-1 items-start gap-3 rounded-lg border border-slate-200 p-3 text-left transition hover:border-brand-300 hover:bg-brand-50/60"
+                      >
+                        <span
+                          className="flex h-7 min-w-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[10px] font-extrabold text-white"
+                          style={{ background: colors.fill, border: `2px solid ${colors.stroke}` }}
+                        >
+                          {h.name.replace(/^Area\s+/i, '')}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-sm font-semibold text-slate-900">
+                            {h.name}
+                            <span className="ml-2 text-xs font-medium" style={{ color: colors.stroke }}>
+                              {colors.label}
+                              {h.score != null ? ` · ${Math.round(h.score)}` : ''}
+                            </span>
+                          </span>
+                          <span className="block text-xs text-slate-500 line-clamp-2">{h.reason}</span>
+                        </span>
+                      </button>
+                      {analysis.status === 'COMPLETED' && (
+                        <Button
+                          size="icon"
+                          variant="secondary"
+                          className="h-auto w-10"
+                          aria-label={`Assign ${h.name}`}
+                          title={`Assign ${h.name}`}
+                          onClick={() => onAssign(h.id)}
+                        >
+                          <ClipboardPlus className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </li>
+                  )
+                })}
               </ol>
             )}
           </div>

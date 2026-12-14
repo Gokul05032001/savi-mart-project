@@ -106,17 +106,25 @@ class AreaAnalysisData(models.Model):
 
 
 class AreaHotspot(models.Model):
+    """A scored section of the analysed area (shown as Area 1, Area 2, …).
+
+    ``priority`` encodes suitability for the map legend:
+    1 = HIGH (green), 2 = MEDIUM (orange), 3 = LOW (red).
+    """
+
     analysis = models.ForeignKey(
         AreaAnalysis, on_delete=models.CASCADE, related_name="hotspots"
     )
     name = models.CharField(max_length=255)
     location = gis_models.PointField(srid=4326, geography=True)
+    geometry = gis_models.PolygonField(srid=4326, null=True, blank=True)
+    score = models.FloatField(null=True, blank=True)
     reason = models.TextField()
     supporting_data = models.JSONField(default=dict, blank=True)
     priority = models.PositiveSmallIntegerField(default=3)
 
     class Meta:
-        ordering = ["priority", "name"]
+        ordering = ["name"]
 
     def __str__(self):
         return self.name

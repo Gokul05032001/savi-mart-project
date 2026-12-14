@@ -4,9 +4,9 @@ import { Building2, ChevronLeft, ChevronRight, GitCompare, RefreshCw, Search, Se
 import { Page, PageHeader } from '@/components/PageHeader'
 import { PropertyManageModal } from '@/components/PropertyManageModal'
 import { Alert, Badge, Button, Card, EmptyState, Input, Select, Spinner, StatusBadge } from '@/components/ui'
-import { api, getErrorMessage } from '@/services/api'
+import { api, getErrorMessage, listAll } from '@/services/api'
 import { cn, formatINR, formatNumber } from '@/lib/utils'
-import type { Paginated, Property } from '@/types'
+import type { Paginated, Property, User } from '@/types'
 
 const PIPELINE: { value: string; label: string }[] = [
   { value: '', label: 'All' },
@@ -33,6 +33,9 @@ function scoreClass(score: number | null) {
 
 export default function Properties() {
   const [status, setStatus] = useState('')
+  const [executiveId, setExecutiveId] = useState('')
+  const [pincode, setPincode] = useState('')
+  const [locality, setLocality] = useState('')
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [page, setPage] = useState(1)
@@ -41,6 +44,9 @@ export default function Properties() {
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<number[]>([])
   const [managing, setManaging] = useState<number | null>(null)
+  const [executives, setExecutives] = useState<User[]>([])
+  const [pincodeOptions, setPincodeOptions] = useState<string[]>([])
+  const [localityOptions, setLocalityOptions] = useState<string[]>([])
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -49,6 +55,38 @@ export default function Properties() {
     }, 350)
     return () => clearTimeout(t)
   }, [search])
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([
+      listAll<User>('/users/', { role: 'BD_EXECUTIVE' }),
+      listAll<Property>('/properties/', { ordering: 'locality' }),
+    ])
+      .then(([users, props]) => {
+        if (cancelled) return
+        setExecutives(users)
+        setPincodeOptions(
+          [...new Set(props.map((p) => p.pincode?.trim()).filter(Boolean) as string[])].sort((a, b) =>
+            a.localeCompare(b, undefined, { numeric: true }),
+          ),
+        )
+        setLocalityOptions(
+          [...new Set(props.map((p) => p.locality?.trim()).filter(Boolean) as string[])].sort((a, b) =>
+            a.localeCompare(b),
+          ),
+        )
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setExecutives([])
+          setPincodeOptions([])
+          setLocalityOptions([])
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const load = useCallback(
     async (silent = false) => {
@@ -59,6 +97,9 @@ export default function Properties() {
             page,
             ordering: '-updated_at',
             ...(status ? { status } : {}),
+            ...(executiveId ? { created_by: executiveId } : {}),
+            ...(pincode ? { pincode } : {}),
+            ...(locality ? { locality } : {}),
             ...(debounced ? { search: debounced } : {}),
           },
         })
@@ -70,7 +111,7 @@ export default function Properties() {
         setLoading(false)
       }
     },
-    [page, status, debounced],
+    [page, status, executiveId, pincode, locality, debounced],
   )
 
   useEffect(() => {
@@ -82,6 +123,17 @@ export default function Properties() {
 
   const rows = data?.results ?? []
   const totalPages = Math.max(1, Math.ceil((data?.count ?? 0) / 25))
+  const hasFilters = Boolean(status || executiveId || pincode || locality || debounced)
+
+  function resetFilters() {
+    setStatus('')
+    setExecutiveId('')
+    setPincode('')
+    setLocality('')
+    setSearch('')
+    setDebounced('')
+    setPage(1)
+  }
 
   return (
     <Page>
@@ -96,30 +148,74 @@ export default function Properties() {
         }
       />
 
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end">
-        <div className="w-full max-w-xs">
-          <Select
-            label="Pipeline stage"
-            aria-label="Filter by pipeline stage"
-            value={status}
-            onChange={(e) => {
-              setStatus(e.target.value)
-              setPage(1)
-            }}
-            options={PIPELINE.map((p) => ({ value: p.value, label: p.label === 'All' ? 'All stages' : p.label }))}
-          />
-        </div>
-        <div className="relative w-full max-w-sm flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
-          <Input
-            aria-label="Search properties"
-            placeholder="Search name, address, pincode..."
-            className="pl-9"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        <Select
+          label="Pipeline stage"
+          aria-label="Filter by pipeline stage"
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value)
+            setPage(1)
+          }}
+          options={PIPELINE.map((p) => ({ value: p.value, label: p.label === 'All' ? 'All stages' : p.label }))}
+        />
+        <Select
+          label="BD executive"
+          aria-label="Filter by BD executive"
+          value={executiveId}
+          onChange={(e) => {
+            setExecutiveId(e.target.value)
+            setPage(1)
+          }}
+          placeholder="All executives"
+          options={executives.map((u) => ({
+            value: String(u.id),
+            label: u.display_name || u.email,
+          }))}
+        />
+        <Select
+          label="Pincode"
+          aria-label="Filter by pincode"
+          value={pincode}
+          onChange={(e) => {
+            setPincode(e.target.value)
+            setPage(1)
+          }}
+          placeholder="All pincodes"
+          options={pincodeOptions.map((pin) => ({ value: pin, label: pin }))}
+        />
+        <Select
+          label="Area / locality"
+          aria-label="Filter by area or locality"
+          value={locality}
+          onChange={(e) => {
+            setLocality(e.target.value)
+            setPage(1)
+          }}
+          placeholder="All areas"
+          options={localityOptions.map((name) => ({ value: name, label: name }))}
+        />
+        <div className="relative sm:col-span-2 lg:col-span-3 xl:col-span-1">
+          <label className="mb-1 block text-sm font-medium text-slate-700">Search</label>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
+            <Input
+              aria-label="Search properties"
+              placeholder="Name, address..."
+              className="pl-9"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
         </div>
       </div>
+      {hasFilters && (
+        <div className="mb-4">
+          <Button size="sm" variant="ghost" onClick={resetFilters}>
+            Clear filters
+          </Button>
+        </div>
+      )}
 
       {selected.length > 0 && (
         <div className="sticky top-2 z-20 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-brand px-4 py-3 text-white shadow-pop">
@@ -153,8 +249,8 @@ export default function Properties() {
           icon={Building2}
           title="No properties here"
           description={
-            status || debounced
-              ? 'Nothing matches this filter. Try another pipeline stage or search term.'
+            hasFilters
+              ? 'Nothing matches these filters. Try another executive, pincode, area, stage or search term.'
               : 'Properties submitted by BD executives will appear here for review.'
           }
         />

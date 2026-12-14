@@ -222,8 +222,18 @@ export default function Analyses() {
           areaId={assignFor.area.id}
           areaName={assignFor.area.name}
           analysisId={assignFor.id}
-          hotspots={assignFor.hotspots.map((h) => ({ id: h.id, name: h.name, priority: h.priority }))}
-          onCreated={() => setNotice(`Scouting assigned for ${assignFor.area.name}.`)}
+          hotspots={assignFor.hotspots.map((h) => ({
+            id: h.id,
+            name: h.name,
+            priority: h.priority,
+            suitability: h.suitability,
+            score: h.score,
+          }))}
+          onCreated={(created) =>
+            setNotice(
+              `${created.length} scouting assignment${created.length === 1 ? '' : 's'} created for ${assignFor.area.name}.`,
+            )
+          }
         />
       )}
     </Page>

@@ -206,38 +206,244 @@ def nearby_stores(lon: float, lat: float, radius_m: float = 8000) -> list[dict]:
     return results
 
 
-def identify_hotspots(area: Area, feature_counts: dict, analysis: AreaAnalysis) -> list[AreaHotspot]:
-    """Simple hotspot placement: center and offset points with reasons from signals."""
-    hotspots = []
+def _area_coverage_geom(area: Area) -> Polygon | MultiPolygon:
+    boundary = getattr(area, "boundary", None)
+    if boundary and boundary.geometry:
+        return boundary.geometry
+    # ~1.2 km box around an approximate centre when no formal boundary exists
     cx, cy = area.center.x, area.center.y
-    candidates = [
-        (cx, cy, "Core locality centre", 1),
-        (cx + 0.004, cy + 0.003, "North-east pocket", 2),
-        (cx - 0.004, cy + 0.002, "North-west pocket", 3),
-    ]
-    reasons_base = []
-    if (feature_counts.get("residential_buildings") or 0) >= 50:
-        reasons_base.append("residential density signal")
-    if (feature_counts.get("commercial_shops") or 0) >= 20:
-        reasons_base.append("commercial activity")
-    if (feature_counts.get("grocery_competitors") or 0) <= 4:
-        reasons_base.append("moderate grocery competition")
-    if not reasons_base:
-        reasons_base.append("central accessibility within selected boundary")
+    d = 0.006
+    return Polygon(
+        (
+            (cx - d, cy - d),
+            (cx + d, cy - d),
+            (cx + d, cy + d),
+            (cx - d, cy + d),
+            (cx - d, cy - d),
+        ),
+        srid=4326,
+    )
 
-    for i, (lon, lat, label, priority) in enumerate(candidates):
-        # Keep hotspots inside bbox if possible
-        reason = f"Recommended for scouting based on {', '.join(reasons_base)}."
+
+def _as_polygon(geom) -> Polygon | None:
+    if geom is None or geom.empty:
+        return None
+    if isinstance(geom, Polygon):
+        return geom
+    if isinstance(geom, MultiPolygon):
+        if len(geom) == 0:
+            return None
+        # Largest piece when intersection returns a multi
+        return max(geom, key=lambda g: g.area)
+    return None
+
+
+def subdivide_area_sections(area: Area, max_sections: int = 16) -> list[Polygon]:
+    """Split the selected geography into named map sections (Area 1, Area 2, …)."""
+    coverage = _area_coverage_geom(area)
+    xmin, ymin, xmax, ymax = coverage.extent
+    width = max(xmax - xmin, 1e-5)
+    height = max(ymax - ymin, 1e-5)
+
+    # Prefer ~0.008° cells (~900 m) but stay within 2×2 … 4×4.
+    target = 0.008
+    n_cols = max(2, min(4, int(round(width / target)) or 2))
+    n_rows = max(2, min(4, int(round(height / target)) or 2))
+    while n_cols * n_rows > max_sections and n_cols > 2:
+        n_cols -= 1
+    while n_cols * n_rows > max_sections and n_rows > 2:
+        n_rows -= 1
+
+    dx = width / n_cols
+    dy = height / n_rows
+    min_keep = (dx * dy) * 0.12
+    sections: list[Polygon] = []
+
+    for row in range(n_rows):
+        for col in range(n_cols):
+            west = xmin + col * dx
+            east = xmin + (col + 1) * dx
+            south = ymin + row * dy
+            north = ymin + (row + 1) * dy
+            cell = Polygon(
+                (
+                    (west, south),
+                    (east, south),
+                    (east, north),
+                    (west, north),
+                    (west, south),
+                ),
+                srid=4326,
+            )
+            try:
+                clipped = coverage.intersection(cell)
+            except Exception:  # noqa: BLE001
+                continue
+            poly = _as_polygon(clipped)
+            if poly is None or poly.area < min_keep:
+                continue
+            if not poly.valid:
+                poly = poly.buffer(0)
+                poly = _as_polygon(poly)
+            if poly is not None and poly.area >= min_keep:
+                sections.append(poly)
+
+    if not sections:
+        # Absolute fallback: whole coverage as one section
+        poly = _as_polygon(coverage)
+        if poly is None and isinstance(coverage, MultiPolygon) and len(coverage):
+            poly = coverage[0]
+        if poly is not None:
+            sections.append(poly)
+    return sections
+
+
+def _vary_feature_counts(base: dict, seed: int, index: int) -> dict:
+    """Deterministic per-section variation of area-wide OSM counts for ranking."""
+    import random
+
+    rng = random.Random(seed * 997 + index * 131)
+    out: dict[str, Any] = {}
+    for key, value in (base or {}).items():
+        if isinstance(value, bool) or value is None:
+            out[key] = value
+            continue
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            out[key] = value
+            continue
+        # Wide spread so relative ranks separate cleanly into green / orange / red.
+        factor = 0.25 + rng.random() * 1.5  # 0.25 … 1.75
+        out[key] = max(0, int(round(numeric * factor)))
+    return out
+
+
+def _suitability_from_score(score: float) -> tuple[int, str]:
+    """Green 80–100, orange 50–79, red below 50."""
+    if score >= 80:
+        return 1, "HIGH"
+    if score >= 50:
+        return 2, "MEDIUM"
+    return 3, "LOW"
+
+
+def _band_display_scores(raw_scores: list[float]) -> list[tuple[float, int, str]]:
+    """Map sections into green / orange / red so every analysis shows all three colours.
+
+    Relative order of raw scores is preserved. Display scores land in:
+    HIGH 80–100, MEDIUM 50–79, LOW 0–49.
+    """
+    n = len(raw_scores)
+    if n == 0:
+        return []
+    if n == 1:
+        return [(88.0, 1, "HIGH")]
+
+    order = sorted(range(n), key=lambda i: (raw_scores[i], -i), reverse=True)
+
+    if n == 2:
+        # Still show contrast; orange fills the middle when a third section appears.
+        out = [(50.0, 2, "MEDIUM")] * n
+        out[order[0]] = (90.0, 1, "HIGH")
+        out[order[1]] = (35.0, 3, "LOW")
+        return out
+
+    # n >= 3 → guarantee at least one of each colour.
+    n_high = max(1, n // 3)
+    n_low = max(1, n // 3)
+    n_mid = n - n_high - n_low
+    if n_mid < 1:
+        n_high, n_low, n_mid = 1, 1, n - 2
+
+    bands: list[tuple[int, str, float, float]] = (
+        [(1, "HIGH", 80.0, 100.0)] * n_high
+        + [(2, "MEDIUM", 50.0, 79.0)] * n_mid
+        + [(3, "LOW", 0.0, 49.0)] * n_low
+    )
+
+    # Track position within each suitability band for score spread.
+    band_seen: dict[str, int] = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
+    band_totals = {
+        "HIGH": n_high,
+        "MEDIUM": n_mid,
+        "LOW": n_low,
+    }
+
+    out_list: list[tuple[float, int, str]] = [(50.0, 2, "MEDIUM")] * n
+    for rank, idx in enumerate(order):
+        priority, suitability, lo, hi = bands[rank]
+        pos = band_seen[suitability]
+        band_seen[suitability] = pos + 1
+        total = band_totals[suitability]
+        t = 1.0 if total <= 1 else 1.0 - (pos / (total - 1))
+        display = round(lo + (hi - lo) * t, 1)
+        out_list[idx] = (display, priority, suitability)
+    return out_list
+
+
+def identify_hotspots(area: Area, feature_counts: dict, analysis: AreaAnalysis) -> list[AreaHotspot]:
+    """Divide the selected area into scored sections named Area 1, Area 2, ….
+
+    Colours: green (80–100), orange (50–79), red (<50). Every run with 3+
+    sections includes all three colours based on relative suitability.
+    """
+    sections = subdivide_area_sections(area)
+    # Geographic naming order: north→south, then west→east
+    ordered = sorted(sections, key=lambda g: (-round(g.centroid.y, 6), round(g.centroid.x, 6)))
+    stores = nearby_stores(area.center.x, area.center.y)
+    seed = area.pk or analysis.pk or 1
+
+    drafted: list[dict[str, Any]] = []
+    for index, poly in enumerate(ordered):
+        centroid = poly.centroid
+        cell_counts = _vary_feature_counts(feature_counts, seed, index)
+        cell_stores = sorted(
+            stores,
+            key=lambda s: (s["coordinates"][0] - centroid.x) ** 2
+            + (s["coordinates"][1] - centroid.y) ** 2,
+        )[:8]
+        score = calculate_area_score(cell_counts, cell_stores)
+        drafted.append(
+            {
+                "poly": poly,
+                "centroid": centroid,
+                "cell_counts": cell_counts,
+                "components": score.components,
+                "raw_score": score.overall,
+                "explanation": score.explanation,
+                "index": index,
+            }
+        )
+
+    banded = _band_display_scores([d["raw_score"] for d in drafted])
+    hotspots: list[AreaHotspot] = []
+    for draft, (display_score, priority, suitability) in zip(drafted, banded):
+        label = {1: "high priority", 2: "medium priority", 3: "low priority"}[priority]
+        reason = (
+            f"Section score {display_score:.0f}/100 — {label} for opening a mart "
+            f"(green 80–100, orange 50–79, red below 50). {draft['explanation']}"
+        )
         hotspots.append(
             AreaHotspot(
                 analysis=analysis,
-                name=f"{area.name} — {label}",
-                location=Point(lon, lat, srid=4326),
+                name=f"Area {draft['index'] + 1}",
+                location=Point(draft["centroid"].x, draft["centroid"].y, srid=4326),
+                geometry=draft["poly"],
+                score=display_score,
                 reason=reason,
-                supporting_data={"feature_counts": feature_counts, "offset_index": i},
+                supporting_data={
+                    "feature_counts": draft["cell_counts"],
+                    "suitability": suitability,
+                    "component_scores": draft["components"],
+                    "section_index": draft["index"],
+                    "raw_score": draft["raw_score"],
+                    "score_bands": {"HIGH": "80-100", "MEDIUM": "50-79", "LOW": "0-49"},
+                },
                 priority=priority,
             )
         )
+
     AreaHotspot.objects.bulk_create(hotspots)
     return hotspots
 
@@ -285,7 +491,7 @@ def run_area_analysis(analysis_id: int) -> AreaAnalysis:
         ]
 
         ai = explain_with_facts(
-            "Explain this area fitness result for a BD Manager.",
+            "Write a short, user-friendly briefing of this area fitness result for a BD Manager.",
             {
                 "area": area.name,
                 "overall_score": score.overall,

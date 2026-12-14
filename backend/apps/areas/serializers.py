@@ -61,13 +61,50 @@ class AreaCreateSerializer(serializers.Serializer):
 
 class AreaHotspotSerializer(serializers.ModelSerializer):
     location = serializers.SerializerMethodField()
+    geometry = serializers.SerializerMethodField()
+    suitability = serializers.SerializerMethodField()
 
     class Meta:
         model = AreaHotspot
-        fields = ["id", "name", "location", "reason", "supporting_data", "priority"]
+        fields = [
+            "id",
+            "name",
+            "location",
+            "geometry",
+            "score",
+            "suitability",
+            "reason",
+            "supporting_data",
+            "priority",
+        ]
 
     def get_location(self, obj):
         return {"type": "Point", "coordinates": [obj.location.x, obj.location.y]}
+
+    def get_geometry(self, obj):
+        if not obj.geometry:
+            return None
+        import json
+
+        return json.loads(obj.geometry.geojson)
+
+    def get_suitability(self, obj):
+        data = obj.supporting_data or {}
+        if data.get("suitability") in ("HIGH", "MEDIUM", "LOW"):
+            return data["suitability"]
+        # Fall back from score bands: green 80–100, orange 50–79, red below 50
+        score = obj.score
+        if score is not None:
+            if score >= 80:
+                return "HIGH"
+            if score >= 50:
+                return "MEDIUM"
+            return "LOW"
+        if obj.priority == 1:
+            return "HIGH"
+        if obj.priority == 2:
+            return "MEDIUM"
+        return "LOW"
 
 
 class AreaAnalysisDataSerializer(serializers.ModelSerializer):
@@ -80,6 +117,7 @@ class AreaAnalysisSerializer(serializers.ModelSerializer):
     area = AreaSerializer(read_only=True)
     hotspots = AreaHotspotSerializer(many=True, read_only=True)
     data = AreaAnalysisDataSerializer(read_only=True)
+    ai_explanation = serializers.SerializerMethodField()
 
     class Meta:
         model = AreaAnalysis
@@ -106,6 +144,24 @@ class AreaAnalysisSerializer(serializers.ModelSerializer):
             "hotspots",
             "data",
         ]
+
+    def get_ai_explanation(self, obj):
+        from integrations.ai.client import briefing_from_analysis, looks_like_raw_json_dump
+
+        text = obj.ai_explanation or ""
+        if obj.status != "COMPLETED":
+            return text or None
+        if text and not looks_like_raw_json_dump(text):
+            return text
+        # Replace old JSON dumps with sentence-style briefing (and persist once).
+        try:
+            friendly = briefing_from_analysis(obj)
+        except Exception:  # noqa: BLE001
+            return text or obj.explanation or None
+        if friendly and friendly != text:
+            type(obj).objects.filter(pk=obj.pk).update(ai_explanation=friendly)
+            obj.ai_explanation = friendly
+        return friendly
 
 
 class AreaAnalysisStatusSerializer(serializers.ModelSerializer):
