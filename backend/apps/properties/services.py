@@ -332,6 +332,37 @@ def update_property(prop, actor, data):
     return prop
 
 
+@transaction.atomic
+def delete_property(prop, actor):
+    """BD Manager can delete any non-draft property; executives can delete their own drafts."""
+    if actor.role == Role.BD_MANAGER:
+        if prop.is_draft:
+            raise ValidationError({"detail": "Draft properties are owned by the executive who created them."})
+    elif actor.role == Role.BD_EXECUTIVE:
+        if prop.created_by_id != actor.pk:
+            raise PermissionDenied("You can only delete your own properties.")
+        if prop.status not in EXECUTIVE_EDITABLE:
+            raise ValidationError(
+                {"detail": f"Only draft / more-info properties can be deleted by an executive (status is {prop.status})."}
+            )
+    else:
+        raise PermissionDenied("You do not have permission to delete properties.")
+
+    prop_id = prop.pk
+    name = prop.reference_name
+    status_before = prop.status
+    prop.delete()
+    log_activity(
+        actor,
+        "property_deleted",
+        "property",
+        prop_id,
+        name=name,
+        previous_status=status_before,
+    )
+    return prop_id
+
+
 def submit_property(prop, actor, confirm_duplicate=False):
     """Validate, run duplicate policy, move to SUBMITTED, then evaluate."""
     if actor.role != Role.BD_EXECUTIVE or prop.created_by_id != actor.pk:

@@ -107,12 +107,14 @@ class PropertyListCreateView(generics.ListCreateAPIView):
         return Response(_detail(prop, request), status=status.HTTP_201_CREATED)
 
 
-class PropertyDetailView(generics.RetrieveUpdateAPIView):
-    http_method_names = ["get", "patch", "head", "options"]
+class PropertyDetailView(generics.RetrieveUpdateDestroyAPIView):
+    http_method_names = ["get", "patch", "delete", "head", "options"]
 
     def get_permissions(self):
         if self.request.method == "PATCH":
             return [IsBDExecutive()]
+        if self.request.method == "DELETE":
+            return [IsBDManagerOrExecutive()]
         return [CanViewProperty()]
 
     def get_serializer_class(self):
@@ -134,6 +136,11 @@ class PropertyDetailView(generics.RetrieveUpdateAPIView):
         if submit:
             services.submit_property(prop, request.user, confirm_duplicate=confirm)
         return Response(_detail(prop, request))
+
+    def destroy(self, request, *args, **kwargs):
+        prop = self.get_object()
+        services.delete_property(prop, request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class PropertySubmitView(APIView):

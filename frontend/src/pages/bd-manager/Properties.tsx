@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Building2, ChevronLeft, ChevronRight, GitCompare, RefreshCw, Search, Settings2 } from 'lucide-react'
+import { Building2, ChevronLeft, ChevronRight, GitCompare, RefreshCw, Search, Settings2, Trash2 } from 'lucide-react'
 import { Page, PageHeader } from '@/components/PageHeader'
 import { PropertyManageModal } from '@/components/PropertyManageModal'
-import { Alert, Badge, Button, Card, EmptyState, Input, Select, Spinner, StatusBadge } from '@/components/ui'
+import { Alert, Badge, Button, Card, EmptyState, Input, Modal, Select, Spinner, StatusBadge } from '@/components/ui'
 import { api, getErrorMessage, listAll } from '@/services/api'
 import { cn, formatINR, formatNumber } from '@/lib/utils'
 import type { Paginated, Property, User } from '@/types'
@@ -44,6 +44,10 @@ export default function Properties() {
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<number[]>([])
   const [managing, setManaging] = useState<number | null>(null)
+  const [deleting, setDeleting] = useState<Property | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [executives, setExecutives] = useState<User[]>([])
   const [pincodeOptions, setPincodeOptions] = useState<string[]>([])
   const [localityOptions, setLocalityOptions] = useState<string[]>([])
@@ -120,6 +124,23 @@ export default function Properties() {
 
   const toggle = (id: number) =>
     setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur.length >= MAX_COMPARE ? cur : [...cur, id]))
+
+  async function confirmDelete() {
+    if (!deleting) return
+    setDeleteBusy(true)
+    setDeleteError(null)
+    try {
+      await api.delete(`/properties/${deleting.id}/`)
+      setNotice(`Deleted “${deleting.reference_name}”.`)
+      setSelected((cur) => cur.filter((id) => id !== deleting.id))
+      setDeleting(null)
+      await load(true)
+    } catch (e) {
+      setDeleteError(getErrorMessage(e, 'Could not delete this property'))
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
 
   const rows = data?.results ?? []
   const totalPages = Math.max(1, Math.ceil((data?.count ?? 0) / 25))
@@ -239,6 +260,11 @@ export default function Properties() {
       )}
 
       {error && <Alert className="mb-4">{error}</Alert>}
+      {notice && (
+        <Alert tone="success" className="mb-4">
+          {notice}
+        </Alert>
+      )}
 
       {loading && !data ? (
         <div className="py-16 text-center">
@@ -302,9 +328,22 @@ export default function Properties() {
                       <StatusBadge status={p.status} />
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <Button size="sm" variant="secondary" onClick={() => setManaging(p.id)}>
-                        <Settings2 className="h-3.5 w-3.5" /> Manage
-                      </Button>
+                      <div className="flex justify-end gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => setManaging(p.id)}>
+                          <Settings2 className="h-3.5 w-3.5" /> Manage
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          aria-label={`Delete ${p.reference_name}`}
+                          onClick={() => {
+                            setDeleteError(null)
+                            setDeleting(p)
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -337,9 +376,22 @@ export default function Properties() {
                   </p>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <StatusBadge status={p.status} />
-                    <Button size="sm" variant="secondary" onClick={() => setManaging(p.id)}>
-                      <Settings2 className="h-3.5 w-3.5" /> Manage
-                    </Button>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => setManaging(p.id)}>
+                        <Settings2 className="h-3.5 w-3.5" /> Manage
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        aria-label={`Delete ${p.reference_name}`}
+                        onClick={() => {
+                          setDeleteError(null)
+                          setDeleting(p)
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete
+                      </Button>
+                    </div>
                   </div>
                 </div>
               </li>
@@ -368,6 +420,37 @@ export default function Properties() {
 
       {managing != null && (
         <PropertyManageModal propertyId={managing} onClose={() => setManaging(null)} onChanged={() => void load(true)} />
+      )}
+
+      {deleting && (
+        <Modal
+          open
+          onClose={() => !deleteBusy && setDeleting(null)}
+          title="Delete property?"
+          description="This permanently removes the property and its related photos, evaluations and history."
+          footer={
+            <>
+              <Button variant="secondary" disabled={deleteBusy} onClick={() => setDeleting(null)}>
+                Cancel
+              </Button>
+              <Button variant="danger" loading={deleteBusy} onClick={() => void confirmDelete()}>
+                <Trash2 className="h-4 w-4" /> Delete
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-sm text-slate-700">
+            <p>
+              Are you sure you want to delete <strong>{deleting.reference_name}</strong>
+              {deleting.locality || deleting.pincode
+                ? ` (${[deleting.locality, deleting.pincode].filter(Boolean).join(' · ')})`
+                : ''}
+              ?
+            </p>
+            <p className="text-slate-500">Submitted by {deleting.created_by_name}. This cannot be undone.</p>
+            {deleteError && <Alert>{deleteError}</Alert>}
+          </div>
+        </Modal>
       )}
     </Page>
   )
