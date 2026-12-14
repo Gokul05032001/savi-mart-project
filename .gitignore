@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+*.sqlite3
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+dist/
+*.local
+.npm
+
+# IDE
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Media / static collected
+backend/media/
+backend/staticfiles/
+*.log
+backend/celerybeat-schedule
+backend/celerybeat-schedule.*
+
+# Docker
+docker-compose.override.yml
+
+# OS
+Thumbs.db
+
+# Secrets
+*.pem
+.env.local
+.env.*.local

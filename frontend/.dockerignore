@@ -1,0 +1,17 @@
+node_modules
+dist
+.git
+.gitignore
+.vscode
+.idea
+npm-debug.log*
+*.log
+.env
+.env.*
+!.env.example
+Dockerfile
+Dockerfile.dev
+.dockerignore
+README.md
+coverage
+*.tsbuildinfo
