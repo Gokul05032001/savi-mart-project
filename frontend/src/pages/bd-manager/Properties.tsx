@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Building2, ChevronLeft, ChevronRight, GitCompare, RefreshCw, Search, Settings2 } from 'lucide-react'
 import { Page, PageHeader } from '@/components/PageHeader'
 import { PropertyManageModal } from '@/components/PropertyManageModal'
-import { Alert, Badge, Button, Card, EmptyState, Input, Spinner, StatusBadge } from '@/components/ui'
+import { Alert, Badge, Button, Card, EmptyState, Input, Select, Spinner, StatusBadge } from '@/components/ui'
 import { api, getErrorMessage } from '@/services/api'
 import { cn, formatINR, formatNumber } from '@/lib/utils'
 import type { Paginated, Property } from '@/types'
@@ -96,39 +96,29 @@ export default function Properties() {
         }
       />
 
-      {/* Pipeline filter */}
-      <div className="-mx-4 mb-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
-        <div className="flex gap-2 pb-1">
-          {PIPELINE.map((p) => (
-            <button
-              key={p.value || 'all'}
-              type="button"
-              onClick={() => {
-                setStatus(p.value)
-                setPage(1)
-              }}
-              className={cn(
-                'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-semibold ring-1 ring-inset transition',
-                status === p.value
-                  ? 'bg-brand text-white ring-brand'
-                  : 'bg-white text-slate-600 ring-slate-300 hover:bg-brand-50 hover:text-brand',
-              )}
-            >
-              {p.label}
-            </button>
-          ))}
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+        <div className="w-full max-w-xs">
+          <Select
+            label="Pipeline stage"
+            aria-label="Filter by pipeline stage"
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value)
+              setPage(1)
+            }}
+            options={PIPELINE.map((p) => ({ value: p.value, label: p.label === 'All' ? 'All stages' : p.label }))}
+          />
         </div>
-      </div>
-
-      <div className="relative mb-4 max-w-sm">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
-        <Input
-          aria-label="Search properties"
-          placeholder="Search name, address, pincode..."
-          className="pl-9"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <div className="relative w-full max-w-sm flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
+          <Input
+            aria-label="Search properties"
+            placeholder="Search name, address, pincode..."
+            className="pl-9"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
       </div>
 
       {selected.length > 0 && (
